@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -26,6 +27,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val keyApiKey = "gemini_api_key"
     private val keyTtsEnabled = "tts_enabled"
 
+    private lateinit var faceView: HolographicFaceView
     private lateinit var statusText: TextView
     private lateinit var inputBox: EditText
     private var tts: TextToSpeech? = null
@@ -58,7 +60,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(36, 40, 36, 32)
-            setBackgroundColor(0xFFEAF3FB.toInt())
+            setBackgroundColor(0xFF061325.toInt())
         }
 
         val header = LinearLayout(this).apply {
@@ -73,27 +75,29 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val title = TextView(this).apply {
             text = "Jarvis"
             textSize = 26f
-            setTextColor(0xFF0A2540.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
             paint.isFakeBoldText = true
         }
         val subtitle = TextView(this).apply {
             text = "PRO v9.1 • AUTO-ADAPTIVE AI"
             textSize = 11f
-            setTextColor(0xFF0077CC.toInt())
+            setTextColor(0xFF00E5FF.toInt())
         }
         titleCol.addView(title)
         titleCol.addView(subtitle)
 
         val clearBtn = Button(this).apply {
             text = "↺"
+            layoutParams = LinearLayout.LayoutParams(120, LinearLayout.LayoutParams.WRAP_CONTENT)
             setOnClickListener {
                 GeminiClient.clearHistory()
-                tts?.stop()
+                stopSpeaking()
                 statusText.text = "සංවාද මතකය පිරිසිදු කළා.\nඅලුතින් අහන්න!"
             }
         }
         val settingsBtn = Button(this).apply {
             text = "⚙"
+            layoutParams = LinearLayout.LayoutParams(120, LinearLayout.LayoutParams.WRAP_CONTENT)
             setOnClickListener { showSettingsDialog() }
         }
         header.addView(titleCol)
@@ -106,15 +110,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             textSize = 12f
             gravity = Gravity.CENTER
             setPadding(24, 10, 24, 10)
-            setTextColor(0xFF0A2540.toInt())
+            setTextColor(0xFF80D8FF.toInt())
         }
         root.addView(autoPill)
 
-        val faceView = ImageView(this).apply {
-            setImageResource(R.drawable.jarvis_icon)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+        faceView = HolographicFaceView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 360
+                LinearLayout.LayoutParams.MATCH_PARENT, 480
             ).apply {
                 setMargins(0, 8, 0, 8)
             }
@@ -127,7 +129,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             ).apply {
                 setMargins(0, 12, 0, 16)
             }
-            setBackgroundColor(0xFFFFFFFF.toInt())
+            setBackgroundColor(0xFF0D213A.toInt())
         }
 
         statusText = TextView(this).apply {
@@ -135,7 +137,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             textSize = 15f
             gravity = Gravity.CENTER
             setPadding(28, 36, 28, 36)
-            setTextColor(0xFF1F2937.toInt())
+            setTextColor(0xFFE0F7FA.toInt())
         }
         scroll.addView(statusText)
         root.addView(scroll)
@@ -145,25 +147,32 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        val btnParams = LinearLayout.LayoutParams(120, LinearLayout.LayoutParams.WRAP_CONTENT)
+
         val micBtn = Button(this).apply {
             text = "🎤"
+            layoutParams = btnParams
             setOnClickListener {
-                tts?.stop()
+                stopSpeaking()
                 checkMicAndListen()
             }
         }
 
         inputBox = EditText(this).apply {
             hint = "ටයිප් කරන්න..."
+            setHintTextColor(0xFF90CAF9.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            singleLine = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         val sendBtn = Button(this).apply {
             text = "➤"
+            layoutParams = btnParams
             setOnClickListener {
                 val query = inputBox.text.toString().trim()
                 if (query.isNotEmpty()) {
-                    tts?.stop()
+                    stopSpeaking()
                     sendQuery(query)
                 }
             }
@@ -171,7 +180,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         val stopBtn = Button(this).apply {
             text = "■"
-            setOnClickListener { tts?.stop() }
+            layoutParams = btnParams
+            setOnClickListener { stopSpeaking() }
         }
 
         inputRow.addView(micBtn)
@@ -191,12 +201,29 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 tts?.setLanguage(Locale.US)
                 isTtsReady = true
             }
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    runOnUiThread { faceView.setSpeaking(true) }
+                }
+                override fun onDone(utteranceId: String?) {
+                    runOnUiThread { faceView.setSpeaking(false) }
+                }
+                override fun onError(utteranceId: String?) {
+                    runOnUiThread { faceView.setSpeaking(false) }
+                }
+            })
         }
+    }
+
+    private fun stopSpeaking() {
+        tts?.stop()
+        faceView.setSpeaking(false)
     }
 
     private fun speakText(text: String) {
         val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(keyTtsEnabled, true) || !isTtsReady) return
+        faceView.setSpeaking(true)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_tts")
     }
 
