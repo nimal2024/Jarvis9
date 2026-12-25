@@ -162,7 +162,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             hint = "ටයිප් කරන්න..."
             setHintTextColor(0xFF90CAF9.toInt())
             setTextColor(0xFFFFFFFF.toInt())
-            singleLine = true
+            isSingleLine = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
