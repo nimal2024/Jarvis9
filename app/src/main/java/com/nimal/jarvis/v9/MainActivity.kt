@@ -77,7 +77,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             paint.isFakeBoldText = true
         }
         val subtitle = TextView(this).apply {
-            text = "PRO v9.0 • AUTO-ADAPTIVE AI"
+            text = "PRO v9.1 • AUTO-ADAPTIVE AI"
             textSize = 11f
             setTextColor(0xFF0077CC.toInt())
         }
@@ -323,7 +323,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         layout.addView(updateStatus)
 
         AlertDialog.Builder(this)
-            .setTitle("Jarvis v9.0 Settings")
+            .setTitle("Jarvis v9.1 Settings")
             .setView(layout)
             .setPositiveButton("Save") { _, _ ->
                 prefs.edit()
