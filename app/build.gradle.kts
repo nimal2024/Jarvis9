@@ -11,8 +11,8 @@ android {
         applicationId = "com.nimal.jarvis.v9"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "9.0"
+        versionCode = 10
+        versionName = "9.2"
     }
 
     buildTypes {
