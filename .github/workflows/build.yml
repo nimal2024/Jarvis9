@@ -26,6 +26,24 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Setup Permanent Debug Keystore
+        run: |
+          mkdir -p ~/.android
+          if [ -f "jarvis-debug.keystore" ]; then
+            cp jarvis-debug.keystore ~/.android/debug.keystore
+          else
+            keytool -genkey -v -keystore ~/.android/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Jarvis,O=Nimal,C=LK"
+            cp ~/.android/debug.keystore jarvis-debug.keystore
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add jarvis-debug.keystore
+            git commit -m "Save permanent debug keystore [skip ci]"
+            git push
+          fi
+
       - name: Accept Android SDK Licenses
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
