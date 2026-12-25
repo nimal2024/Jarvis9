@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -28,6 +27,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -63,10 +63,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
 
-    // Background-cached map: normalized app label -> package name
     private val installedAppsCache = HashMap<String, String>()
 
-    // Sinhala/Singlish common app aliases
     private val appAliases = mapOf(
         "වට්ස්ඇප්" to "whatsapp",
         "යූටියුබ්" to "youtube",
@@ -121,7 +119,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             )
         }
 
-        // Top Header
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -163,7 +160,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         header.addView(settingsBtn)
         root.addView(header)
 
-        // Subtle Always-Listening Status Pill
         listeningBadge = TextView(this).apply {
             text = "🎙 ALWAYS LISTENING • HANDS-FREE ACTIVE"
             textSize = 11f
@@ -187,7 +183,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         root.addView(listeningBadge)
 
-        // Holographic Face View
         faceView = HolographicFaceView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.15f
@@ -197,7 +192,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         root.addView(faceView)
 
-        // Modern Glass Response Card
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.85f
@@ -223,7 +217,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         scroll.addView(statusText)
         root.addView(scroll)
 
-        // Compact Modern Bottom Input Bar
         val inputContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -318,7 +311,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         }
 
                         override fun onBeginningOfSpeech() {
-                            // Potential Barge-In trigger if user starts speaking
                             if (isTtsSpeaking && System.currentTimeMillis() - ttsStartTimeMs > 750L) {
                                 stopSpeaking()
                                 currentApiJob?.cancel()
@@ -327,7 +319,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         }
 
                         override fun onRmsChanged(rmsdB: Float) {
-                            // Debounced Barge-In using RMS volume threshold
                             if (isTtsSpeaking && System.currentTimeMillis() - ttsStartTimeMs > 800L) {
                                 if (rmsdB > 7.5f) {
                                     highRmsStreak++
@@ -349,4 +340,400 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         }
 
                         override fun onError(error: Int) {
-                            
+                            isListening = false
+                            val delayMs = when (error) {
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1200L
+                                SpeechRecognizer.ERROR_AUDIO -> 1000L
+                                SpeechRecognizer.ERROR_NO_MATCH,
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400L
+                                else -> 800L
+                            }
+                            scheduleRestartListening(delayMs)
+                        }
+
+                        override fun onResults(results: Bundle?) {
+                            isListening = false
+                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            val spokenText = matches?.firstOrNull()?.trim() ?: ""
+
+                            if (spokenText.length >= 2) {
+                                stopSpeaking()
+                                processUserInput(spokenText)
+                            }
+                            scheduleRestartListening(500L)
+                        }
+
+                        override fun onPartialResults(partialResults: Bundle?) {
+                            val partial = partialResults
+                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.firstOrNull()
+                            if (!partial.isNullOrBlank() && !isTtsSpeaking) {
+                                statusText.text = "\"$partial...\""
+                            }
+                        }
+
+                        override fun onEvent(eventType: Int, params: Bundle?) {}
+                    })
+                }
+            } catch (_: Exception) {
+                updateBadge("MIC INITIALIZATION FAILED", 0xFFFF8A80.toInt())
+            }
+        }
+    }
+
+    private fun isPhoneInCall(): Boolean {
+        val mode = audioManager.mode
+        return mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    private fun scheduleRestartListening(delayMs: Long) {
+        mainHandler.removeCallbacks(restartListenRunnable)
+        if (isActivityActive && !isPhoneInCall()) {
+            mainHandler.postDelayed(restartListenRunnable, delayMs)
+        }
+    }
+
+    private fun startSilentListening() {
+        mainHandler.post {
+            if (!isActivityActive || isListening || isPhoneInCall()) return@post
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                return@post
+            }
+
+            try {
+                if (speechRecognizer == null) initSpeechRecognizer()
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "si-LK")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "si-LK")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                }
+                speechRecognizer?.startListening(intent)
+            } catch (_: Exception) {
+                isListening = false
+                scheduleRestartListening(1000L)
+            }
+        }
+    }
+
+    private fun stopSilentListening() {
+        mainHandler.removeCallbacks(restartListenRunnable)
+        mainHandler.post {
+            try {
+                speechRecognizer?.cancel()
+            } catch (_: Exception) {}
+            isListening = false
+        }
+    }
+
+    private fun checkMicAndListen() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startSilentListening()
+        } else {
+            requestMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun cacheInstalledAppsAsync() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val pm = packageManager
+            val apps = try {
+                pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val tempMap = HashMap<String, String>()
+            for (app in apps) {
+                val launchIntent = pm.getLaunchIntentForPackage(app.packageName) ?: continue
+                val label = pm.getApplicationLabel(app).toString()
+                    .replace("\u200D", "")
+                    .trim()
+                    .lowercase(Locale.ROOT)
+                if (label.isNotEmpty() && launchIntent.component != null) {
+                    tempMap[label] = app.packageName
+                }
+            }
+            synchronized(installedAppsCache) {
+                installedAppsCache.clear()
+                installedAppsCache.putAll(tempMap)
+            }
+        }
+    }
+
+    private fun tryLaunchAppFromVoice(rawQuery: String): Boolean {
+        val cleaned = rawQuery.replace("\u200D", "").lowercase(Locale.ROOT).trim()
+        val actionKeywords = listOf("open", "launch", "start", "අරින්න", "විවෘත", "දාන්න", "ඕපන්")
+        if (actionKeywords.none { cleaned.contains(it) }) return false
+
+        var targetName = cleaned
+        for (kw in actionKeywords + listOf("jarvis", "ජාවිස්", "ඇප් එක", "යෙදවුම", "එක", "app")) {
+            targetName = targetName.replace(kw, " ")
+        }
+        targetName = targetName.replace(Regex("\\s+"), " ").trim()
+        if (targetName.length < 2) return false
+
+        val normalizedAlias = appAliases[targetName] ?: targetName
+        val packageToOpen = synchronized(installedAppsCache) {
+            installedAppsCache[normalizedAlias]
+                ?: installedAppsCache.entries.firstOrNull {
+                    it.key.contains(normalizedAlias) || normalizedAlias.contains(it.key)
+                }?.value
+        }
+
+        if (packageToOpen != null) {
+            val intent = packageManager.getLaunchIntentForPackage(packageToOpen)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    val msg = "$targetName විවෘත කරනවා..."
+                    statusText.text = msg
+                    speakText(msg)
+                    startActivity(intent)
+                    return true
+                } catch (_: Exception) {}
+            }
+        }
+        return false
+    }
+
+    private fun processUserInput(query: String) {
+        inputBox.text.clear()
+        if (tryLaunchAppFromVoice(query)) return
+        sendQuery(query)
+    }
+
+    private fun sendQuery(query: String) {
+        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val apiKey = prefs.getString(keyApiKey, "") ?: ""
+        val detectedMode = detectAutoMode(query)
+
+        currentApiJob?.cancel()
+        statusText.text = "සිතමින් පවතී..."
+
+        currentApiJob = lifecycleScope.launch {
+            try {
+                val answer = withContext(Dispatchers.IO) {
+                    GeminiClient.askGemini(apiKey, query, detectedMode)
+                }
+                statusText.text = answer
+                speakText(answer)
+            } catch (_: CancellationException) {
+            } catch (_: Exception) {
+                val errMsg = "සමාවෙන්න, ජාල සම්බන්ධතාවයේ ගැටලුවක් ඇති වුණා. නැවත උත්සාහ කරන්න."
+                statusText.text = errMsg
+                speakText(errMsg)
+            }
+        }
+    }
+
+    private fun detectAutoMode(query: String): String {
+        val q = query.lowercase(Locale.ROOT)
+        return when {
+            listOf("ව්‍යාපාර", "මුදල්", "ලාභ", "විකුණුම්", "business", "price", "budget").any { q.contains(it) } -> "ව්‍යාපාර (Business)"
+            listOf("පාඩම", "විභාග", "ප්‍රශ්න පත්‍ර", "ශ්‍රේණිය", "lesson", "exam", "history", "geography").any { q.contains(it) } -> "ගුරු (Teacher)"
+            else -> "සහායක (Assistant)"
+        }
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            val siResult = tts?.setLanguage(Locale("si", "LK"))
+            isTtsReady = siResult != TextToSpeech.LANG_MISSING_DATA && siResult != TextToSpeech.LANG_NOT_SUPPORTED
+            if (!isTtsReady) {
+                tts?.setLanguage(Locale.US)
+                isTtsReady = true
+            }
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    isTtsSpeaking = true
+                    ttsStartTimeMs = System.currentTimeMillis()
+                    runOnUiThread {
+                        faceView.setSpeaking(true)
+                        updateBadge("🔊 SPEAKING • SPEAK TO INTERRUPT", 0xFF00E5FF.toInt())
+                    }
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    isTtsSpeaking = false
+                    abandonAudioFocus()
+                    runOnUiThread {
+                        faceView.setSpeaking(false)
+                        updateBadge("🎙 ALWAYS LISTENING • HANDS-FREE ACTIVE", 0xFF80DEEA.toInt())
+                    }
+                }
+
+                override fun onError(utteranceId: String?) {
+                    isTtsSpeaking = false
+                    abandonAudioFocus()
+                    runOnUiThread {
+                        faceView.setSpeaking(false)
+                        updateBadge("🎙 ALWAYS LISTENING • HANDS-FREE ACTIVE", 0xFF80DEEA.toInt())
+                    }
+                }
+            })
+        }
+    }
+
+    private fun requestAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .build()
+            audioFocusRequest = req
+            audioManager.requestAudioFocus(req)
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        }
+    }
+
+    private fun stopSpeaking() {
+        isTtsSpeaking = false
+        tts?.stop()
+        abandonAudioFocus()
+        faceView.setSpeaking(false)
+    }
+
+    private fun cleanTextForTts(raw: String): String {
+        return raw
+            .replace(Regex("[*#_`~]"), "")
+            .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun speakText(text: String) {
+        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(keyTtsEnabled, true) || !isTtsReady) return
+        val clean = cleanTextForTts(text)
+        if (clean.isEmpty()) return
+
+        requestAudioFocus()
+        ttsStartTimeMs = System.currentTimeMillis()
+        isTtsSpeaking = true
+        faceView.setSpeaking(true)
+        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "jarvis_tts")
+    }
+
+    private fun showSettingsDialog() {
+        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 32, 48, 16)
+        }
+
+        val urlLabel = TextView(this).apply { text = "GitHub Repo හෝ Direct APK URL:" }
+        val urlInput = EditText(this).apply {
+            hint = "https://github.com/user/repo"
+            setText(prefs.getString(keyGithubUrl, ""))
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+        }
+
+        val apiLabel = TextView(this).apply {
+            text = "Gemini API Key:"
+            setPadding(0, 20, 0, 0)
+        }
+        val apiInput = EditText(this).apply {
+            hint = "AIza..."
+            setText(prefs.getString(keyApiKey, ""))
+        }
+
+        val ttsSwitch = CheckBox(this).apply {
+            text = "පිළිතුරු හඬින් කියවන්න (TTS Voice)"
+            isChecked = prefs.getBoolean(keyTtsEnabled, true)
+            setPadding(0, 16, 0, 16)
+        }
+
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+            setPadding(0, 12, 0, 8)
+        }
+
+        val updateStatus = TextView(this).apply {
+            text = ""
+            setPadding(0, 8, 0, 0)
+        }
+
+        val updateBtn = Button(this).apply {
+            text = "යාවත්කාලීන කරන්න (Update Now)"
+            setOnClickListener {
+                val url = urlInput.text.toString().trim()
+                if (url.isNotEmpty()) {
+                    prefs.edit().putString(keyGithubUrl, url).apply()
+                    progressBar.visibility = View.VISIBLE
+                    lifecycleScope.launch {
+                        SelfUpdateEngine.downloadAndInstallApk(
+                            context = this@MainActivity,
+                            rawUrl = url,
+                            onProgress = { pct, isIndet ->
+                                progressBar.isIndeterminate = isIndet
+                                if (!isIndet) progressBar.progress = pct
+                            },
+                            onStatusUpdate = { msg -> updateStatus.text = msg }
+                        )
+                    }
+                } else {
+                    updateStatus.text = "කරුණාකර GitHub Repo URL එක ඇතුළත් කරන්න."
+                }
+            }
+        }
+
+        layout.addView(urlLabel)
+        layout.addView(urlInput)
+        layout.addView(apiLabel)
+        layout.addView(apiInput)
+        layout.addView(ttsSwitch)
+        layout.addView(updateBtn)
+        layout.addView(progressBar)
+        layout.addView(updateStatus)
+
+        AlertDialog.Builder(this)
+            .setTitle("Jarvis v9.2 Settings")
+            .setView(layout)
+            .setPositiveButton("Save") { _, _ ->
+                prefs.edit()
+                    .putString(keyGithubUrl, urlInput.text.toString().trim())
+                    .putString(keyApiKey, apiInput.text.toString().trim())
+                    .putBoolean(keyTtsEnabled, ttsSwitch.isChecked)
+                    .apply()
+                Toast.makeText(this, "සැකසුම් සුරැකිණි!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityActive = true
+        checkMicAndListen()
+    }
+
+    override fun onPause() {
+        isActivityActive = false
+        stopSilentListening()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        isActivityActive = false
+        currentApiJob?.cancel()
+        mainHandler.removeCallbacksAndMessages(null)
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        stopSpeaking()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+}
